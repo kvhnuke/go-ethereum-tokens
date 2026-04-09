@@ -28,6 +28,7 @@ import (
 
 	"github.com/davecgh/go-spew/spew"
 	"github.com/ethereum/go-ethereum/accounts"
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
@@ -35,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/forkid"
+	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -1540,6 +1542,123 @@ func (api *TransactionAPI) GetTransactionReceipt(ctx context.Context, hash commo
 	}
 	// Derive the sender.
 	return MarshalReceipt(receipt, blockHash, blockNumber, api.signer, tx, int(index)), nil
+}
+
+// AccountTokenBalance represent the account token balance result
+type AccountTokenBalanceResult struct {
+	Contract common.Address `json:"contract"`
+	Balance  string         `json:"balance"`
+}
+
+func (s *BlockChainAPI) GetTokenInfo(ctx context.Context, contractAddress common.Address) ([]hexutil.Bytes, error) {
+	bNrOrHash := rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber)
+	gasCap := s.b.RPCGasCap()
+	stringType, _ := abi.NewType("string", "", nil)
+	uint256Type, _ := abi.NewType("uint256", "", nil)
+
+	type tokenCall struct {
+		method abi.Method
+		unpack func(*core.ExecutionResult, abi.Method) hexutil.Bytes
+	}
+	calls := []tokenCall{
+		{
+			method: abi.NewMethod("name", "name", abi.Function, "", true, false, []abi.Argument{}, []abi.Argument{{Name: "name", Type: stringType, Indexed: false}}),
+			unpack: func(res *core.ExecutionResult, m abi.Method) hexutil.Bytes {
+				if res != nil && len(res.Return()) > 0 {
+					if ret, err := m.Outputs.Unpack(res.Return()); err == nil {
+						return []byte(ret[0].(string))
+					}
+				}
+				return []byte{}
+			},
+		},
+		{
+			method: abi.NewMethod("symbol", "symbol", abi.Function, "", true, false, []abi.Argument{}, []abi.Argument{{Name: "symbol", Type: stringType, Indexed: false}}),
+			unpack: func(res *core.ExecutionResult, m abi.Method) hexutil.Bytes {
+				if res != nil && len(res.Return()) > 0 {
+					if ret, err := m.Outputs.Unpack(res.Return()); err == nil {
+						return []byte(ret[0].(string))
+					}
+				}
+				return []byte{}
+			},
+		},
+		{
+			method: abi.NewMethod("decimals", "decimals", abi.Function, "", true, false, []abi.Argument{}, []abi.Argument{{Name: "decimals", Type: uint256Type, Indexed: false}}),
+			unpack: func(res *core.ExecutionResult, m abi.Method) hexutil.Bytes {
+				if res != nil && len(res.Return()) > 0 {
+					if ret, err := m.Outputs.Unpack(res.Return()); err == nil {
+						return ret[0].(*big.Int).Bytes()
+					}
+				}
+				return []byte{}
+			},
+		},
+	}
+
+	response := make([]hexutil.Bytes, len(calls))
+	for i, c := range calls {
+		calldata := hexutil.Bytes(c.method.ID)
+		result, _ := DoCall(ctx, s.b, TransactionArgs{
+			To:   &contractAddress,
+			Data: &calldata,
+		}, bNrOrHash, nil, nil, 5*time.Second, gasCap)
+		response[i] = c.unpack(result, c.method)
+	}
+	return response, nil
+}
+
+func (s *BlockChainAPI) GetAccountTokens(ctx context.Context, address common.Address) ([]AccountTokenBalanceResult, error) {
+	db := rawdb.NewTable(s.b.ChainDb(), rawdb.TokenBalancePrefix)
+	batchDb := db.NewBatch()
+	var contracts []common.Address
+	accountBalance, _ := s.GetBalance(ctx, address, rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber))
+	response := []AccountTokenBalanceResult{
+		{Contract: common.HexToAddress("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"), Balance: accountBalance.String()},
+	}
+	bNrOrHash := rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber)
+	iter := db.NewIterator(address.Bytes(), nil)
+	for idx := 0; iter.Next() && idx <= 1000; idx++ {
+		if len(iter.Value()) > 20 {
+			batchDb.Delete(iter.Key())
+		} else {
+			contracts = append(contracts, common.BytesToAddress(iter.Value()))
+		}
+	}
+	iter.Release()
+
+	Address, _ := abi.NewType("address", "", nil)
+	Uint256, _ := abi.NewType("uint256", "", nil)
+	balanceOf := abi.NewMethod("balanceOf", "balanceOf", abi.Function, "", true, false, []abi.Argument{{Name: "owner", Type: Address, Indexed: false}}, []abi.Argument{{Name: "balance", Type: Uint256, Indexed: false}})
+	balanceCall, _ := balanceOf.Inputs.Pack(address)
+	calldata := hexutil.Bytes(append(balanceOf.ID, balanceCall...))
+	addrBytes := address.Bytes()
+
+	for _, contract := range contracts {
+		result, err := DoCall(ctx, s.b, TransactionArgs{
+			To:   &contract,
+			Data: &calldata,
+		}, bNrOrHash, nil, nil, 5*time.Second, s.b.RPCGasCap())
+		if err != nil {
+			log.Debug("Token balanceOf call failed", "contract", contract, "err", err)
+			continue
+		}
+		if len(result.Return()) > 0 {
+			ret, _ := balanceOf.Outputs.Unpack(result.Return())
+			balance := ret[0].(*big.Int)
+			if balance.Cmp(common.Big0) != 0 {
+				response = append(response, AccountTokenBalanceResult{Contract: contract, Balance: hexutil.EncodeBig(balance)})
+				continue
+			}
+		}
+		key := make([]byte, len(addrBytes)+common.AddressLength)
+		copy(key, addrBytes)
+		copy(key[len(addrBytes):], contract.Bytes())
+		batchDb.Delete(key)
+	}
+	log.Debug("GetAccountTokens completed", "address", address, "results", len(response))
+	batchDb.Write()
+	return response, nil
 }
 
 // MarshalReceipt marshals a transaction receipt into a JSON object.

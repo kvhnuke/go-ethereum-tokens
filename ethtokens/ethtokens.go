@@ -38,7 +38,6 @@ import (
 const (
 	chainHeadChanSize = 1024
 	lastSynced        = "lastsynced"
-	maxROitems        = 1024 * 10
 )
 
 // New returns a monitoring service ready for stats reporting.
