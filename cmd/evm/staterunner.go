@@ -95,39 +95,6 @@ func stateTestCmd(ctx *cli.Context) error {
 	return nil
 }
 
-type stateTestCase struct {
-	name string
-	test tests.StateTest
-	st   tests.StateSubtest
-}
-
-// collectMatchedSubtests returns test cases which match against provided filtering CLI parameters
-func collectMatchedSubtests(ctx *cli.Context, testsByName map[string]tests.StateTest) []stateTestCase {
-	var res []stateTestCase
-	subtestName := ctx.String(testNameFlag.Name)
-	if subtestName != "" {
-		if subtest, ok := testsByName[subtestName]; ok {
-			testsByName := make(map[string]tests.StateTest)
-			testsByName[subtestName] = subtest
-		}
-	}
-	idx := ctx.Int(idxFlag.Name)
-	fork := ctx.String(forkFlag.Name)
-
-	for key, test := range testsByName {
-		for _, st := range test.Subtests() {
-			if idx != -1 && st.Index != idx {
-				continue
-			}
-			if fork != "" && st.Fork != fork {
-				continue
-			}
-			res = append(res, stateTestCase{name: key, st: st, test: test})
-		}
-	}
-	return res
-}
-
 // runStateTest loads the state-test given by fname, and executes the test.
 func runStateTest(ctx *cli.Context, fname string) ([]testResult, error) {
 	src, err := os.ReadFile(fname)
@@ -144,8 +111,6 @@ func runStateTest(ctx *cli.Context, fname string) ([]testResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid regex -%s: %v", RunFlag.Name, err)
 	}
-
-	matchingTests := collectMatchedSubtests(ctx, testsByName)
 
 	// Iterate over all the tests, run them and aggregate the results
 	results := make([]testResult, 0, len(testsByName))
@@ -188,20 +153,9 @@ func runStateTest(ctx *cli.Context, fname string) ([]testResult, error) {
 					result.Pass, result.Error = false, err.Error()
 					return
 				}
-			}
-			if err != nil {
-				// Test failed, mark as so
-				result.Pass, result.Error = false, err.Error()
-			}
-		})
-		if bench {
-			_, stats, _ := timedExec(true, func() ([]byte, uint64, error) {
-				_, _, gasUsed, _ := test.test.RunNoVerify(test.st, cfg, false, rawdb.HashScheme)
-				return nil, gasUsed, nil
 			})
-			result.BenchStats = &stats
+			results = append(results, *result)
 		}
-		results = append(results, *result)
 	}
 	return results, nil
 }

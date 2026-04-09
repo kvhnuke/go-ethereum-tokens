@@ -28,7 +28,6 @@ import (
 
 	"github.com/davecgh/go-spew/spew"
 	"github.com/ethereum/go-ethereum/accounts"
-	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/common/math"
@@ -36,7 +35,6 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/misc/eip1559"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/forkid"
-	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
@@ -497,23 +495,6 @@ func (api *BlockChainAPI) GetHeaderByHash(ctx context.Context, hash common.Hash)
 	return nil
 }
 
-func (api *BlockChainAPI) GetBlockAndReceiptsByNumber(ctx context.Context, number rpc.BlockNumber, fullTx bool) (map[string]interface{}, error) {
-	block, err := api.b.BlockByNumber(ctx, number)
-	receipts, err := api.b.GetReceipts(ctx, block.Hash())
-	if block != nil && err == nil {
-		response := RPCMarshalBlock(block, true, fullTx, api.b.ChainConfig())
-		if number == rpc.PendingBlockNumber {
-			// Pending blocks need to nil out a few fields
-			for _, field := range []string{"hash", "nonce", "miner"} {
-				response[field] = nil
-			}
-		}
-		response["receipts"] = receipts
-		return response, err
-	}
-	return nil, err
-}
-
 // GetBlockByNumber returns the requested canonical block.
 //   - When number is -1 the chain pending block is returned.
 //   - When number is -2 the chain latest block is returned.
@@ -964,67 +945,6 @@ func (api *BlockChainAPI) EstimateGas(ctx context.Context, args TransactionArgs,
 		bNrOrHash = *blockNrOrHash
 	}
 	return DoEstimateGas(ctx, api.b, args, bNrOrHash, overrides, blockOverrides, api.b.RPCGasCap())
-}
-
-// ExecutionResult groups all structured logs emitted by the EVM
-// while replaying a transaction in debug mode as well as transaction
-// execution status, the amount of gas used and the return value
-type ExecutionResult struct {
-	Gas         uint64         `json:"gas"`
-	Failed      bool           `json:"failed"`
-	ReturnValue string         `json:"returnValue"`
-	StructLogs  []StructLogRes `json:"structLogs"`
-}
-
-// StructLogRes stores a structured log emitted by the EVM while replaying a
-// transaction in debug mode
-type StructLogRes struct {
-	Pc      uint64             `json:"pc"`
-	Op      string             `json:"op"`
-	Gas     uint64             `json:"gas"`
-	GasCost uint64             `json:"gasCost"`
-	Depth   int                `json:"depth"`
-	Error   string             `json:"error,omitempty"`
-	Stack   *[]string          `json:"stack,omitempty"`
-	Memory  *[]string          `json:"memory,omitempty"`
-	Storage *map[string]string `json:"storage,omitempty"`
-}
-
-// FormatLogs formats EVM returned structured logs for json output
-func FormatLogs(logs []logger.StructLog) []StructLogRes {
-	formatted := make([]StructLogRes, len(logs))
-	for index, trace := range logs {
-		formatted[index] = StructLogRes{
-			Pc:      trace.Pc,
-			Op:      trace.Op.String(),
-			Gas:     trace.Gas,
-			GasCost: trace.GasCost,
-			Depth:   trace.Depth,
-			Error:   trace.ErrorString(),
-		}
-		if trace.Stack != nil {
-			stack := make([]string, len(trace.Stack))
-			for i, stackValue := range trace.Stack {
-				stack[i] = stackValue.Hex()
-			}
-			formatted[index].Stack = &stack
-		}
-		if trace.Memory != nil {
-			memory := make([]string, 0, (len(trace.Memory)+31)/32)
-			for i := 0; i+32 <= len(trace.Memory); i += 32 {
-				memory = append(memory, fmt.Sprintf("%x", trace.Memory[i:i+32]))
-			}
-			formatted[index].Memory = &memory
-		}
-		if trace.Storage != nil {
-			storage := make(map[string]string)
-			for i, storageValue := range trace.Storage {
-				storage[fmt.Sprintf("%x", i)] = fmt.Sprintf("%x", storageValue)
-			}
-			formatted[index].Storage = &storage
-		}
-	}
-	return formatted
 }
 
 // RPCMarshalHeader converts the given header to the RPC output .
@@ -1585,110 +1505,6 @@ func (api *TransactionAPI) GetTransactionByHash(ctx context.Context, hash common
 	return newRPCTransaction(tx, blockHash, blockNumber, header.Time, index, header.BaseFee, api.b.ChainConfig()), nil
 }
 
-// AccountTokenBalance represent the account token balance result
-type AccountTokenBalanceResult struct {
-	Contract common.Address `json:"contract"`
-	Balance  string         `json:"balance"`
-}
-
-func (s *BlockChainAPI) GetTokenInfo(ctx context.Context, contractAddress common.Address) ([]hexutil.Bytes, error) {
-	var response []hexutil.Bytes
-	bNrOrHash := rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber)
-	String, _ := abi.NewType("string", "", nil)
-	Uint256, _ := abi.NewType("uint256", "", nil)
-	name := abi.NewMethod("name", "name", abi.Function, "", true, false, []abi.Argument{}, []abi.Argument{{"name", String, false}})
-	symbol := abi.NewMethod("symbol", "symbol", abi.Function, "", true, false, []abi.Argument{}, []abi.Argument{{"symbol", String, false}})
-	decimals := abi.NewMethod("decimals", "decimals", abi.Function, "", true, false, []abi.Argument{}, []abi.Argument{{"decimals", Uint256, false}})
-	nameCallHex := hexutil.Bytes(name.ID)
-	symbolCallHex := hexutil.Bytes(symbol.ID)
-	decimalsCallHex := hexutil.Bytes(decimals.ID)
-	resultName, _ := DoCall(ctx, s.b, TransactionArgs{
-		To:   &contractAddress,
-		Data: &nameCallHex,
-	}, bNrOrHash, nil, nil, 5*time.Second, s.b.RPCGasCap())
-	resultSymbol, _ := DoCall(ctx, s.b, TransactionArgs{
-		To:   &contractAddress,
-		Data: &symbolCallHex,
-	}, bNrOrHash, nil, nil, 5*time.Second, s.b.RPCGasCap())
-	resultDecimals, _ := DoCall(ctx, s.b, TransactionArgs{
-		To:   &contractAddress,
-		Data: &decimalsCallHex,
-	}, bNrOrHash, nil, nil, 5*time.Second, s.b.RPCGasCap())
-	if len(resultName.Return()) > 0 {
-		ret, _ := name.Outputs.Unpack(resultName.Return())
-		response = append(response, []byte(ret[0].(string)))
-	} else {
-		response = append(response, []byte{})
-	}
-	if len(resultSymbol.Return()) > 0 {
-		ret, _ := symbol.Outputs.Unpack(resultSymbol.Return())
-		response = append(response, []byte(ret[0].(string)))
-	} else {
-		response = append(response, []byte{})
-	}
-	if len(resultDecimals.Return()) > 0 {
-		ret, _ := decimals.Outputs.Unpack(resultDecimals.Return())
-		response = append(response, ret[0].(*big.Int).Bytes())
-	} else {
-		response = append(response, []byte{})
-	}
-	return response, nil
-}
-
-func (s *BlockChainAPI) GetAccountTokens(ctx context.Context, address common.Address) ([]AccountTokenBalanceResult, error) {
-	// Try to return an already finalized transaction
-	db := rawdb.NewTable(s.b.ChainDb(), rawdb.TokenBalancePrefix)
-	batchDb := db.NewBatch()
-	var contracts []common.Address
-	var response []AccountTokenBalanceResult
-	accountBalance, _ := s.GetBalance(ctx, address, rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber))
-	response = append(response, AccountTokenBalanceResult{Contract: common.HexToAddress("0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"), Balance: accountBalance.String()})
-	bNrOrHash := rpc.BlockNumberOrHashWithNumber(rpc.PendingBlockNumber)
-	iter, idx := db.NewIterator(address.Bytes(), nil), 0
-	for iter.Next() {
-		if len(iter.Value()) > 20 {
-			batchDb.Delete(iter.Key())
-		} else {
-			contracts = append(contracts, common.BytesToAddress(iter.Value()))
-		}
-		idx++
-		if idx > 1000 {
-			break
-		}
-	}
-	Address, _ := abi.NewType("address", "", nil)
-	Uint256, _ := abi.NewType("uint256", "", nil)
-	balanceOf := abi.NewMethod("balanceOf", "balanceOf", abi.Function, "", true, false, []abi.Argument{{"owner", Address, false}}, []abi.Argument{{"balance", Uint256, false}})
-
-	for _, contract := range contracts {
-		balanceCall, _ := balanceOf.Inputs.Pack(address)
-		balanceCallHex := hexutil.Bytes(append(balanceOf.ID, balanceCall...))
-		result, err := DoCall(ctx, s.b, TransactionArgs{
-			To:   &contract,
-			Data: &balanceCallHex,
-		}, bNrOrHash, nil, nil, 5*time.Second, s.b.RPCGasCap())
-		if err != nil {
-			fmt.Printf("%s\n", err)
-		} else {
-			if len(result.Return()) > 0 {
-				ret, _ := balanceOf.Outputs.Unpack(result.Return())
-				balance := ret[0].(*big.Int)
-				if balance.Cmp(common.Big0) != 0 {
-					response = append(response, AccountTokenBalanceResult{Contract: contract, Balance: hexutil.EncodeBig(balance)})
-				} else {
-					batchDb.Delete(append(address.Bytes(), contract.Bytes()...))
-				}
-			} else {
-				batchDb.Delete(append(address.Bytes(), contract.Bytes()...))
-			}
-		}
-	}
-	fmt.Printf("contracts length %d \n", len(response))
-	batchDb.Write()
-	return response, nil
-
-}
-
 // GetRawTransactionByHash returns the bytes of the transaction for the given hash.
 func (api *TransactionAPI) GetRawTransactionByHash(ctx context.Context, hash common.Hash) (hexutil.Bytes, error) {
 	// Retrieve a finalized transaction, or a pooled otherwise
@@ -1705,11 +1521,6 @@ func (api *TransactionAPI) GetRawTransactionByHash(ctx context.Context, hash com
 		return nil, nil
 	}
 	return tx.MarshalBinary()
-}
-func (s *BlockChainAPI) GetLogsByBlockNumber(ctx context.Context, blockNr rpc.BlockNumber) (interface{}, error) {
-	block, _ := s.b.HeaderByNumber(ctx, blockNr)
-	receipts, _ := s.b.GetReceipts(ctx, block.Hash())
-	return receipts, nil
 }
 
 // GetTransactionReceipt returns the transaction receipt for the given transaction hash.

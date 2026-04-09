@@ -4025,11 +4025,7 @@ func TestPragueRequests(t *testing.T) {
 		addr1   = crypto.PubkeyToAddress(key1.PublicKey)
 		config  = *params.MergedTestChainConfig
 		signer  = types.LatestSigner(&config)
-<<<<<<< HEAD
-		engine  = beacon.NewFaker()
-=======
 		engine  = beacon.New(ethash.NewFaker())
->>>>>>> v1.15.5
 	)
 	gspec := &Genesis{
 		Config: &config,

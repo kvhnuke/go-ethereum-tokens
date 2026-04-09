@@ -74,11 +74,6 @@ func (p *StateProcessor) Process(ctx context.Context, block *types.Block, stated
 		tracingStateDB = state.NewHookedState(statedb, hooks)
 	}
 
-	var tracingStateDB = vm.StateDB(statedb)
-	if hooks := cfg.Tracer; hooks != nil {
-		tracingStateDB = state.NewHookedState(statedb, hooks)
-	}
-
 	// Mutate the block and state according to any hard-fork specs
 	if config.DAOForkSupport && config.DAOForkBlock != nil && config.DAOForkBlock.Cmp(block.Number()) == 0 {
 		misc.ApplyDAOHardFork(tracingStateDB)

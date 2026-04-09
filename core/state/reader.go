@@ -18,7 +18,6 @@ package state
 
 import (
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 
@@ -49,30 +48,6 @@ type ContractCodeReader interface {
 	// CodeSize retrieves a particular contracts code's size. Returns zero code
 	// size if the requested contract code doesn't exist.
 	CodeSize(addr common.Address, codeHash common.Hash) int
-}
-
-// ContractCodeReaderStats aggregates statistics for the contract code reader.
-type ContractCodeReaderStats struct {
-	CacheHit       int64 // Number of cache hits
-	CacheMiss      int64 // Number of cache misses
-	CacheHitBytes  int64 // Total bytes served from cache
-	CacheMissBytes int64 // Total bytes read on cache misses
-}
-
-// HitRate returns the cache hit rate.
-func (s ContractCodeReaderStats) HitRate() float64 {
-	if s.CacheHit == 0 {
-		return 0
-	}
-	return float64(s.CacheHit) / float64(s.CacheHit+s.CacheMiss)
-}
-
-// ContractCodeReaderWithStats extends ContractCodeReader by adding GetStats to
-// expose statistics of code reader.
-type ContractCodeReaderWithStats interface {
-	ContractCodeReader
-
-	GetStats() ContractCodeReaderStats
 }
 
 // StateReader defines the interface for accessing accounts and storage slots

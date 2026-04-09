@@ -364,8 +364,6 @@ func (c *Client) CallContext(ctx context.Context, result interface{}, method str
 	resp := batchresp[0]
 	switch {
 	case resp.Error != nil:
-		fmt.Printf("op: %v\n", op)
-		fmt.Printf("msg: %v\n", msg)
 		return resp.Error
 	case len(resp.Result) == 0:
 		return ErrNoResult

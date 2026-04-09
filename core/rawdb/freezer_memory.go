@@ -122,13 +122,6 @@ func (t *memoryTable) truncateTail(items uint64) error {
 			t.size = 0
 		}
 	}
-	for i := uint64(0); i < items-t.offset; i++ {
-		if t.size > uint64(len(t.data[i])) {
-			t.size -= uint64(len(t.data[i]))
-		} else {
-			t.size = 0
-		}
-	}
 	t.data = t.data[items-t.offset:]
 	t.offset = items
 	return nil
